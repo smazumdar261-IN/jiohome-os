@@ -1,0 +1,10 @@
+{
+  "jiohome-adguard-overview": {
+    "description": "Grant access to AdGuard Home overview stats",
+    "read": {
+      "ubus": {
+        "adguard-overview": [ "get" ]
+      }
+    }
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "enabled": false,
+  "mode": "local",
+  "dashboard_url": "",
+  "web_port": 3000,
+  "dns_ip": "",
+  "dns_port": 5353,
+  "wg_iface": "",
+  "username": "",
+  "password": ""
+}

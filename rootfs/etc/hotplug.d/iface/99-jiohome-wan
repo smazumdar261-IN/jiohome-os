@@ -1,0 +1,20 @@
+#!/bin/sh
+[ "$INTERFACE" = "wan" ] || exit 0
+CFG_FILE="/etc/jiohome_adguard.json"
+[ -r "$CFG_FILE" ] || exit 0
+ENABLED=$(jsonfilter -i "$CFG_FILE" -e '@.enabled' 2>/dev/null || echo "false")
+WG_IFACE=$(jsonfilter -i "$CFG_FILE" -e '@.wg_iface' 2>/dev/null || echo "")
+
+case "$ACTION" in
+    ifup|ifupdate)
+        if [ "$ENABLED" = "true" ]; then
+            [ -x /usr/libexec/adguard-lan-backend.lua ] && /usr/bin/lua /usr/libexec/adguard-lan-backend.lua sync >/dev/null 2>&1
+            if [ -n "$WG_IFACE" ]; then
+                logger -t wg-watchdog "WAN $ACTION detected; refreshing $WG_IFACE"
+                ifdown "$WG_IFACE" >/dev/null 2>&1
+                sleep 1
+                ifup "$WG_IFACE" >/dev/null 2>&1
+            fi
+        fi
+        ;;
+esac

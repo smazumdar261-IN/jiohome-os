@@ -1,0 +1,37 @@
+#!/bin/sh
+# Instant (<100ms) loop-free ISP DNS failover when configured WireGuard interface drops
+
+CFG_FILE="/etc/jiohome_adguard.json"
+[ -r "$CFG_FILE" ] || exit 0
+ENABLED=$(jsonfilter -i "$CFG_FILE" -e '@.enabled' 2>/dev/null || echo "false")
+WG_IFACE=$(jsonfilter -i "$CFG_FILE" -e '@.wg_iface' 2>/dev/null || echo "")
+DNS_IP=$(jsonfilter -i "$CFG_FILE" -e '@.dns_ip' 2>/dev/null || echo "")
+
+[ "$ENABLED" = "true" ] && [ -n "$WG_IFACE" ] || exit 0
+[ "$INTERFACE" = "$WG_IFACE" ] || exit 0
+[ "$ACTION" = "ifdown" ] || exit 0
+
+SERVERS_FILE="/tmp/dnsmasq.servers"
+LAN_IP=$(uci -q get network.lan.ipaddr 2>/dev/null | awk -F/ '{print $1; exit}')
+WAN_DNS=$(ubus call network.interface.wan status 2>/dev/null | jsonfilter -e '@["dns-server"][*]' 2>/dev/null || true)
+AUTO_IPS=""
+for rf in /tmp/resolv.conf.d/resolv.conf.auto /tmp/resolv.conf.auto; do
+    [ -r "$rf" ] && AUTO_IPS="$AUTO_IPS $(awk '/^nameserver[[:space:]]+[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ { print $2 }' "$rf")"
+done
+GW_IP=$(ip -4 route show default 2>/dev/null | awk '{print $3; exit}')
+
+FALLBACK_IPS=$({
+    printf '%s\n' "$WAN_DNS"
+    printf '%s\n' "$AUTO_IPS" | tr ' ' '\n'
+    [ -n "$GW_IP" ] && [ "$GW_IP" != "$LAN_IP" ] && printf '%s\n' "$GW_IP"
+} | awk -v lan="$LAN_IP" -v adg="$DNS_IP" 'NF && $1 != lan && $1 != adg && $1 !~ /^127\./ && $1 != "0.0.0.0" && !seen[$1]++ { print $1 }')
+[ -n "$FALLBACK_IPS" ] || FALLBACK_IPS="1.1.1.1"
+
+NEW_CONTENT=$(printf '%s\n' "$FALLBACK_IPS" | awk 'NF { printf "server=%s\n", $1 }')
+if [ "$(cat "$SERVERS_FILE" 2>/dev/null)" != "$NEW_CONTENT" ]; then
+    printf '%s\n' "$NEW_CONTENT" > "$SERVERS_FILE"
+    chmod 644 "$SERVERS_FILE"
+    echo "fallback" > /tmp/jiohome_adguard_state
+    /etc/init.d/dnsmasq reload >/dev/null 2>&1
+    logger -t wg-watchdog "$WG_IFACE down; switched immediately to ISP DNS"
+fi

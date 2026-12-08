@@ -1,0 +1,43 @@
+#!/bin/sh
+. /usr/share/libubox/jshn.sh
+
+case "$1" in
+    list)
+        echo '{ "getStatus": {}, "getConfig": {}, "saveConfig": { "enabled": true, "mode": "str", "dashboard_url": "str", "web_port": 3000, "dns_ip": "str", "dns_port": 53, "wg_iface": "str", "username": "str", "password": "str", "clear_auth": true }, "setSqm": { "enabled": true, "download_kbps": 0, "upload_kbps": 0, "overhead": 18 }, "toggleDevice": { "mac": "str", "ip": "str", "name": "str", "enable": "str" }, "enableBulk": { "devices": [] }, "disableAll": {}, "sync": {} }'
+        ;;
+    call)
+        case "$2" in
+            getStatus)
+                exec /usr/bin/lua /usr/libexec/adguard-lan-backend.lua status
+                ;;
+            getConfig)
+                exec /usr/bin/lua /usr/libexec/adguard-lan-backend.lua get_config
+                ;;
+            saveConfig)
+                exec /usr/bin/lua /usr/libexec/adguard-lan-backend.lua save_config
+                ;;
+            setSqm)
+                exec /usr/bin/lua /usr/libexec/adguard-lan-backend.lua set_sqm
+                ;;
+            toggleDevice)
+                read -r input
+                json_init
+                json_load "$input"
+                json_get_var mac mac
+                json_get_var ip ip
+                json_get_var name name
+                json_get_var enable enable
+                exec /usr/bin/lua /usr/libexec/adguard-lan-backend.lua toggle "$mac" "$ip" "$name" "$enable"
+                ;;
+            enableBulk)
+                exec /usr/bin/lua /usr/libexec/adguard-lan-backend.lua enable_bulk
+                ;;
+            disableAll)
+                exec /usr/bin/lua /usr/libexec/adguard-lan-backend.lua disable_all
+                ;;
+            sync)
+                exec /usr/bin/lua /usr/libexec/adguard-lan-backend.lua sync
+                ;;
+        esac
+        ;;
+esac

@@ -1,0 +1,6 @@
+*.env
+*.bak
+*.orig
+*.cred
+.DS_Store
+Thumbs.db

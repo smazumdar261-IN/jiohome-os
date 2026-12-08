@@ -1,0 +1,277 @@
+#!/usr/bin/lua
+-- WiFi Channel Optimizer for OpenWrt (2-pass scan + 25% hysteresis)
+-- Evaluates 2.4 GHz (1, 6, 11) and 5 GHz Non-DFS (36-48, 149-161).
+-- Only reloads Wi-Fi if a new channel improves interference by >= 25%.
+
+local uci = require("uci").cursor()
+local json = require("luci.jsonc")
+
+local function discover_radios()
+    local bands = {}
+    local p = io.popen("ubus call network.wireless status 2>/dev/null", "r")
+    if p then
+        local raw = p:read("*a")
+        p:close()
+        local data = json.parse(raw or "")
+        if type(data) == "table" then
+            for rname, rinfo in pairs(data) do
+                if type(rinfo) == "table" and rinfo.up then
+                    local band = rinfo.config and rinfo.config.band
+                    if not band then
+                        band = uci:get("wireless", rname, "band")
+                    end
+                    local ifname = nil
+                    if type(rinfo.interfaces) == "table" then
+                        for _, iface in ipairs(rinfo.interfaces) do
+                            if iface.ifname and iface.config and iface.config.mode == "ap" then
+                                ifname = iface.ifname
+                                break
+                            end
+                        end
+                    end
+                    if (band == "2g" or band == "5g") and ifname and not bands[band] then
+                        bands[band] = { radio = rname, ifname = ifname }
+                    end
+                end
+            end
+        end
+    end
+    return bands
+end
+
+local function log_msg(msg)
+    print(msg)
+    os.execute(string.format("logger -t wifi-channel-optimizer '%s'", msg:gsub("'", "")))
+end
+
+local function scan_once(dev, seen, freqs)
+    local freq_arg = (freqs and freqs ~= "") and (" freq " .. freqs) or ""
+    local p = io.popen('timeout 12 iw dev ' .. dev .. ' scan' .. freq_arg .. ' 2>/dev/null')
+    if not p then return end
+    local cur = {}
+    local function commit_ap(ap)
+        if not ap.bssid or not ap.freq then return end
+        local prev = seen[ap.bssid]
+        if not prev or (ap.signal or -100) > (prev.signal or -100) then
+            seen[ap.bssid] = ap
+        end
+    end
+    for line in p:lines() do
+        local bss = line:match('^BSS%s+([%x:]+)')
+        if bss then
+            commit_ap(cur)
+            cur = { bssid = bss }
+        end
+        local freq = line:match('^%s*freq:%s*([%d%.]+)')
+        if freq then cur.freq = tonumber(freq) end
+        local sig = line:match('^%s*signal:%s*([%-%d%.]+)')
+        if sig then cur.signal = tonumber(sig) end
+        local ssid = line:match('^%s*SSID:%s*(.*)$')
+        if ssid then cur.ssid = ssid end
+    end
+    commit_ap(cur)
+    p:close()
+end
+
+local function scan_radio_accurate(dev, freqs)
+    local seen = {}
+    scan_once(dev, seen, freqs)
+    os.execute("sleep 1")
+    scan_once(dev, seen, freqs)
+    local aps = {}
+    for _, ap in pairs(seen) do table.insert(aps, ap) end
+    return aps
+end
+
+local function survey_radio(dev)
+    local p = io.popen('iw dev ' .. dev .. ' survey dump 2>/dev/null')
+    if not p then return {} end
+    local surveys, cur = {}, {}
+    for line in p:lines() do
+        local freq = line:match('^%s*frequency:%s*(%d+)%s*MHz')
+        if freq then
+            if cur.freq then surveys[cur.freq] = cur end
+            cur = { freq = tonumber(freq) }
+        end
+        local busy = line:match('channel busy time:%s*(%d+)%s*ms')
+        if busy then cur.busy = tonumber(busy) end
+        local active = line:match('channel active time:%s*(%d+)%s*ms')
+        if active then cur.active = tonumber(active) end
+    end
+    if cur.freq then surveys[cur.freq] = cur end
+    p:close()
+    return surveys
+end
+
+local function evaluate_2g(aps, surveys)
+    local candidates = {
+        { ch = 1, freq = 2412 },
+        { ch = 6, freq = 2437 },
+        { ch = 11, freq = 2462 }
+    }
+    local best_ch, min_score = 1, 1e12
+    local results, scores = {}, {}
+    for _, c in ipairs(candidates) do
+        local direct_pwr, direct_count, overlap_pwr, overlap_count = 0, 0, 0, 0
+        for _, ap in ipairs(aps) do
+            local diff = math.abs(ap.freq - c.freq)
+            if diff <= 22 then
+                local pwr = 10 ^ ((ap.signal or -100) / 10)
+                if diff == 0 then
+                    direct_pwr = direct_pwr + pwr
+                    direct_count = direct_count + 1
+                else
+                    overlap_pwr = overlap_pwr + (pwr * ((22 - diff) / 22))
+                    overlap_count = overlap_count + 1
+                end
+            end
+        end
+        local busy_ratio = 0
+        if surveys[c.freq] and surveys[c.freq].active and surveys[c.freq].active > 0 then
+            busy_ratio = (surveys[c.freq].busy or 0) / surveys[c.freq].active
+        end
+        local total_score = (direct_pwr * 1.5) + overlap_pwr + (busy_ratio * 1e-6)
+        scores[c.ch] = total_score
+        table.insert(results, { ch = c.ch, score = total_score, direct = direct_count, overlap = overlap_count, busy = busy_ratio * 100 })
+        if total_score < min_score then min_score, best_ch = total_score, c.ch end
+    end
+    return best_ch, results, scores
+end
+
+local function evaluate_5g(aps, surveys)
+    local candidates = {
+        { ch = 36,  freq = 5180, block = 'UNII1' },
+        { ch = 40,  freq = 5200, block = 'UNII1' },
+        { ch = 44,  freq = 5220, block = 'UNII1' },
+        { ch = 48,  freq = 5240, block = 'UNII1' },
+        { ch = 149, freq = 5745, block = 'UNII3' },
+        { ch = 153, freq = 5765, block = 'UNII3' },
+        { ch = 157, freq = 5785, block = 'UNII3' },
+        { ch = 161, freq = 5805, block = 'UNII3' }
+    }
+    local best_ch, min_score = 36, 1e12
+    local results, scores = {}, {}
+    for _, c in ipairs(candidates) do
+        local direct_pwr, direct_count, block_pwr, block_count = 0, 0, 0, 0
+        for _, ap in ipairs(aps) do
+            local diff = math.abs(ap.freq - c.freq)
+            local pwr = 10 ^ ((ap.signal or -100) / 10)
+            if diff < 20 then
+                direct_pwr = direct_pwr + pwr
+                direct_count = direct_count + 1
+            elseif (c.block == 'UNII1' and ap.freq >= 5170 and ap.freq <= 5250) or
+                   (c.block == 'UNII3' and ap.freq >= 5735 and ap.freq <= 5815) then
+                block_pwr = block_pwr + (pwr * 0.4)
+                block_count = block_count + 1
+            end
+        end
+        local busy_ratio = 0
+        if surveys[c.freq] and surveys[c.freq].active and surveys[c.freq].active > 0 then
+            busy_ratio = (surveys[c.freq].busy or 0) / surveys[c.freq].active
+        end
+        local score = (direct_pwr * 1.5) + block_pwr + (busy_ratio * 1e-7)
+        scores[c.ch] = score
+        table.insert(results, { ch = c.ch, score = score, direct = direct_count, overlap = block_count, busy = busy_ratio * 100 })
+        if score < min_score then min_score, best_ch = score, c.ch end
+    end
+    return best_ch, results, scores
+end
+
+local function should_switch(cur_ch, best_ch, scores)
+    local cur_num = tonumber(cur_ch)
+    if not cur_num or not scores[cur_num] then return true, "invalid current channel" end
+    if cur_num == best_ch then return false, "already cleanest" end
+    local cur_score, best_score = scores[cur_num], scores[best_ch]
+    if cur_score <= 1e-10 then return false, "current channel already noise-free" end
+    if best_score < (cur_score * 0.75) then
+        return true, string.format(">=25%% cleaner (%.2e vs %.2e)", best_score, cur_score)
+    end
+    return false, string.format("hysteresis hold (<25%% gain: %.2e vs %.2e)", best_score, cur_score)
+end
+
+local cmd = arg[1] or "auto"
+local sub_band = arg[2]
+local sub_ch = tonumber(arg[3])
+
+local radios = discover_radios()
+local r2 = radios["2g"]
+local r5 = radios["5g"]
+
+log_msg("Running 2-pass RF scan for available radios...")
+
+local best_2g, res_2g, scores_2g = nil, {}, {}
+if r2 then
+    local aps_2g = scan_radio_accurate(r2.ifname, "2412 2437 2462")
+    local s_2g = survey_radio(r2.ifname)
+    best_2g, res_2g, scores_2g = evaluate_2g(aps_2g, s_2g)
+    print(string.format("[1/2] 2.4 GHz (%s / %s):", r2.radio, r2.ifname))
+    for _, r in ipairs(res_2g) do
+        print(string.format("  * Ch %2d: Score=%9.2e Direct=%d Overlap=%d Busy=%4.1f%%%s",
+            r.ch, r.score, r.direct, r.overlap, r.busy, (r.ch == best_2g) and " [CLEANEST]" or ""))
+    end
+else
+    print("[1/2] 2.4 GHz: no active AP radio detected, skipping.")
+end
+
+local best_5g, res_5g, scores_5g = nil, {}, {}
+if r5 then
+    local aps_5g = scan_radio_accurate(r5.ifname, "5180 5200 5220 5240 5745 5765 5785 5805")
+    local s_5g = survey_radio(r5.ifname)
+    best_5g, res_5g, scores_5g = evaluate_5g(aps_5g, s_5g)
+    print(string.format("[2/2] 5 GHz (%s / %s):", r5.radio, r5.ifname))
+    for _, r in ipairs(res_5g) do
+        print(string.format("  * Ch %3d: Score=%9.2e Direct=%d Block=%d Busy=%4.1f%%%s",
+            r.ch, r.score, r.direct, r.overlap, r.busy, (r.ch == best_5g) and " [CLEANEST]" or ""))
+    end
+else
+    print("[2/2] 5 GHz: no active AP radio detected, skipping.")
+end
+
+if cmd == "scan" then os.exit(0) end
+
+local force = (cmd == "set")
+if force then
+    if r2 and (sub_band == "2g" or sub_band == r2.radio) then
+        if sub_ch ~= 1 and sub_ch ~= 6 and sub_ch ~= 11 then os.exit(1) end
+        best_2g = sub_ch
+    elseif r5 and (sub_band == "5g" or sub_band == r5.radio) then
+        if sub_ch >= 52 and sub_ch <= 144 then os.exit(1) end
+        best_5g = sub_ch
+    else os.exit(1) end
+end
+
+local changed = false
+
+if r2 and best_2g then
+    local cur_2g = uci:get("wireless", r2.radio, "channel")
+    local sw2, why2 = should_switch(cur_2g, best_2g, scores_2g)
+    if (force and tostring(cur_2g) ~= tostring(best_2g)) or sw2 then
+        uci:set("wireless", r2.radio, "channel", tostring(best_2g))
+        uci:set("wireless", r2.radio, "chanlist", "1 6 11")
+        changed = true
+        log_msg(string.format("2.4G (%s) switch %s -> %d (%s)", r2.radio, tostring(cur_2g), best_2g, why2))
+    else
+        print(string.format("2.4G (%s) holding Ch %s (%s)", r2.radio, tostring(cur_2g), why2))
+    end
+end
+
+if r5 and best_5g then
+    local cur_5g = uci:get("wireless", r5.radio, "channel")
+    local sw5, why5 = should_switch(cur_5g, best_5g, scores_5g)
+    if (force and tostring(cur_5g) ~= tostring(best_5g)) or sw5 then
+        uci:set("wireless", r5.radio, "channel", tostring(best_5g))
+        uci:set("wireless", r5.radio, "acs_exclude_dfs", "1")
+        uci:set("wireless", r5.radio, "chanlist", "36 40 44 48 149 153 157 161")
+        changed = true
+        log_msg(string.format("5G (%s) switch %s -> %d (%s)", r5.radio, tostring(cur_5g), best_5g, why5))
+    else
+        print(string.format("5G (%s) holding Ch %s (%s)", r5.radio, tostring(cur_5g), why5))
+    end
+end
+
+if changed then
+    uci:commit("wireless")
+    os.execute("wifi reload >/dev/null 2>&1")
+    os.execute("sleep 3")
+    log_msg("Wi-Fi reloaded on updated channels.")
+end

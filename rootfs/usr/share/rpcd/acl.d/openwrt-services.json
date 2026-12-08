@@ -1,0 +1,30 @@
+{
+  "openwrt-services": {
+    "description": "Grant Jio Home OS / LuCI admin access to openwrt.services system & service management RPCs",
+    "read": {
+      "ubus": {
+        "openwrt.services": [
+          "sys_overview",
+          "init_list",
+          "proc_list",
+          "led_list",
+          "wifi_scan"
+        ]
+      }
+    },
+    "write": {
+      "ubus": {
+        "openwrt.services": [
+          "init_action",
+          "proc_signal",
+          "led_apply",
+          "watchcat_apply",
+          "wifi_apply",
+          "wifi_optimize",
+          "wol_wake",
+          "term_exec"
+        ]
+      }
+    }
+  }
+}

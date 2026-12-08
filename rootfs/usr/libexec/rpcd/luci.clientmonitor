@@ -1,0 +1,69 @@
+#!/bin/sh
+. /usr/share/libubox/jshn.sh
+
+case "$1" in
+    list)
+        echo '{ "getClients": { "period": "str" }, "toggleBlock": { "mac": "str", "name": "str", "ip": "str", "state": "str" }, "setName": { "mac": "str", "name": "str", "ip": "str" }, "resetData": { "mac": "str" }, "setSetting": { "key": "str", "val": "str" }, "approveClient": { "mac": "str", "name": "str", "ip": "str" }, "applyRules": {} }'
+        ;;
+    call)
+        case "$2" in
+            getClients)
+                period="current"
+                read -t 1 -r input 2>/dev/null
+                if [ -n "$input" ]; then
+                    json_init
+                    json_load "$input"
+                    json_get_var period period
+                fi
+                [ -z "$period" ] && period="current"
+                exec /usr/bin/lua /usr/libexec/clientmonitor-backend.lua list "$period"
+                ;;
+            toggleBlock)
+                read -r input
+                json_init
+                json_load "$input"
+                json_get_var mac mac
+                json_get_var name name
+                json_get_var ip ip
+                json_get_var state state
+                /usr/bin/lua /usr/libexec/clientmonitor-backend.lua toggle "$mac" "$name" "$ip" "$state"
+                ;;
+            setName)
+                read -r input
+                json_init
+                json_load "$input"
+                json_get_var mac mac
+                json_get_var name name
+                json_get_var ip ip
+                /usr/bin/lua /usr/libexec/clientmonitor-backend.lua rename "$mac" "$name" "$ip"
+                ;;
+            resetData)
+                read -r input
+                json_init
+                json_load "$input"
+                json_get_var mac mac
+                /usr/bin/lua /usr/libexec/clientmonitor-backend.lua reset "$mac"
+                ;;
+            setSetting)
+                read -r input
+                json_init
+                json_load "$input"
+                json_get_var key key
+                json_get_var val val
+                /usr/bin/lua /usr/libexec/clientmonitor-backend.lua set_setting "$key" "$val"
+                ;;
+            approveClient)
+                read -r input
+                json_init
+                json_load "$input"
+                json_get_var mac mac
+                json_get_var name name
+                json_get_var ip ip
+                /usr/bin/lua /usr/libexec/clientmonitor-backend.lua approve "$mac" "$name" "$ip"
+                ;;
+            applyRules)
+                /usr/bin/lua /usr/libexec/clientmonitor-backend.lua apply
+                ;;
+        esac
+        ;;
+esac

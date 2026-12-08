@@ -1,0 +1,15 @@
+{
+  "luci-app-adguard-lan": {
+    "description": "Grant access to AdGuard LAN Control, setup, and SQM configuration",
+    "read": {
+      "ubus": {
+        "luci.adguard_lan": [ "getStatus", "getConfig" ]
+      }
+    },
+    "write": {
+      "ubus": {
+        "luci.adguard_lan": [ "saveConfig", "setSqm", "toggleDevice", "enableBulk", "disableAll", "sync" ]
+      }
+    }
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "plugins": [
+    { "id": "overview", "entry": "overview/overview.js" },
+    { "id": "client-monitor", "entry": "client-monitor/client-monitor.js" },
+    { "id": "wireless", "entry": "wireless/wireless.js" },
+    { "id": "vpn", "entry": "vpn/vpn.js" },
+    { "id": "security", "entry": "security/security.js" },
+    { "id": "leds", "entry": "leds/leds.js" },
+    { "id": "adguard-lan", "entry": "adguard-lan/adguard-lan.js" },
+    { "id": "cron", "entry": "cron/cron.js" },
+    { "id": "startup", "entry": "startup/startup.js" },
+    { "id": "wol", "entry": "wol/wol.js" },
+    { "id": "wifi-schedule", "entry": "wifi-schedule/wifi-schedule.js" },
+    { "id": "channel-analysis", "entry": "channel-analysis/channel-analysis.js" },
+    { "id": "processes", "entry": "processes/processes.js" },
+    { "id": "watchcat", "entry": "watchcat/watchcat.js" },
+    { "id": "mesh", "entry": "mesh/mesh.js" },
+    { "id": "ping", "entry": "ping/ping.js" },
+    { "id": "terminal", "entry": "terminal/terminal.js" }
+  ]
+}

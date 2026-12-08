@@ -1,0 +1,40 @@
+set clientmonitor_blocked {
+    type ether_addr
+    flags interval
+}
+
+set clientmonitor_blocked_ips {
+    type ipv4_addr
+    flags interval
+}
+
+set clientmonitor_blocked_ip6s {
+    type ipv6_addr
+    flags interval
+}
+
+chain clientmonitor_block_input {
+    type filter hook input priority -10; policy accept;
+    meta l4proto tcp ether saddr @clientmonitor_blocked reject with tcp reset
+    meta l4proto tcp ip saddr @clientmonitor_blocked_ips reject with tcp reset
+    meta l4proto tcp ip6 saddr @clientmonitor_blocked_ip6s reject with tcp reset
+    ether saddr @clientmonitor_blocked reject with icmpx type admin-prohibited
+    ip saddr @clientmonitor_blocked_ips reject with icmpx type admin-prohibited
+    ip6 saddr @clientmonitor_blocked_ip6s reject with icmpx type admin-prohibited
+}
+
+chain clientmonitor_block_forward {
+    type filter hook forward priority -10; policy accept;
+    meta l4proto tcp ether saddr @clientmonitor_blocked reject with tcp reset
+    meta l4proto tcp ether daddr @clientmonitor_blocked reject with tcp reset
+    meta l4proto tcp ip saddr @clientmonitor_blocked_ips reject with tcp reset
+    meta l4proto tcp ip daddr @clientmonitor_blocked_ips reject with tcp reset
+    meta l4proto tcp ip6 saddr @clientmonitor_blocked_ip6s reject with tcp reset
+    meta l4proto tcp ip6 daddr @clientmonitor_blocked_ip6s reject with tcp reset
+    ether saddr @clientmonitor_blocked reject with icmpx type admin-prohibited
+    ether daddr @clientmonitor_blocked reject with icmpx type admin-prohibited
+    ip saddr @clientmonitor_blocked_ips reject with icmpx type admin-prohibited
+    ip daddr @clientmonitor_blocked_ips reject with icmpx type admin-prohibited
+    ip6 saddr @clientmonitor_blocked_ip6s reject with icmpx type admin-prohibited
+    ip6 daddr @clientmonitor_blocked_ip6s reject with icmpx type admin-prohibited
+}

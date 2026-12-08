@@ -1,0 +1,8 @@
+#!/bin/sh
+# Hotplug hook for dnsmasq DHCP events
+# Environment variables: ACTION (add, old), MACADDR, IPADDR, HOSTNAME
+
+[ "$ACTION" = "add" ] || [ "$ACTION" = "old" ] || exit 0
+[ -n "$MACADDR" ] || exit 0
+
+/usr/bin/lua /usr/libexec/clientmonitor-backend.lua check_mac "$MACADDR" "$HOSTNAME" "$IPADDR" >/dev/null 2>&1

@@ -1,0 +1,135 @@
+#!/bin/sh
+CFG_FILE="/etc/jiohome_adguard.json"
+CACHE_FILE="/tmp/adguard_overview_cache.json"
+CACHE_TTL=20
+
+get_lan_ip() {
+    ip=$(uci -q get network.lan.ipaddr 2>/dev/null | awk -F/ '{print $1; exit}')
+    [ -n "$ip" ] && printf '%s' "$ip" || printf '192.168.1.1'
+}
+
+LAN_IP="$(get_lan_ip)"
+
+case "$1" in
+    list)
+        echo '{ "get": {} }'
+        ;;
+    call)
+        case "$2" in
+            get)
+                ENABLED="false"
+                MODE="local"
+                DASH_URL=""
+                WEB_PORT="3000"
+                USER=""
+                PASS=""
+                if [ -r "$CFG_FILE" ]; then
+                    ENABLED=$(jsonfilter -i "$CFG_FILE" -e '@.enabled' 2>/dev/null || echo "false")
+                    MODE=$(jsonfilter -i "$CFG_FILE" -e '@.mode' 2>/dev/null || echo "local")
+                    DASH_URL=$(jsonfilter -i "$CFG_FILE" -e '@.dashboard_url' 2>/dev/null || echo "")
+                    WEB_PORT=$(jsonfilter -i "$CFG_FILE" -e '@.web_port' 2>/dev/null || echo "3000")
+                    USER=$(jsonfilter -i "$CFG_FILE" -e '@.username' 2>/dev/null || echo "")
+                    PASS=$(jsonfilter -i "$CFG_FILE" -e '@.password' 2>/dev/null || echo "")
+                fi
+
+                if [ "$MODE" = "local" ] && [ -z "$DASH_URL" ]; then
+                    DASH_URL="http://${LAN_IP}:${WEB_PORT}"
+                fi
+
+                LOCAL_DETECTED="false"
+                if pidof AdGuardHome >/dev/null 2>&1 || [ -f /etc/config/adguardhome ]; then
+                    LOCAL_DETECTED="true"
+                fi
+
+                if [ "$ENABLED" != "true" ] || [ -z "$DASH_URL" ]; then
+                    /usr/bin/ucode -e '
+                        print(sprintf("%J\n", {
+                            configured: false,
+                            enabled: false,
+                            mode: ARGV[0],
+                            lan_ip: ARGV[1],
+                            local_detected: (ARGV[2] == "true"),
+                            protection_enabled: false
+                        }));
+                    ' "$MODE" "$LAN_IP" "$LOCAL_DETECTED"
+                    exit 0
+                fi
+
+                if [ -f "$CACHE_FILE" ]; then
+                    file_time=$(stat -c %Y "$CACHE_FILE" 2>/dev/null || echo 0)
+                    now=$(date +%s)
+                    if [ $((now - file_time)) -lt $CACHE_TTL ]; then
+                        cat "$CACHE_FILE"
+                        exit 0
+                    fi
+                fi
+
+                API_BASE="${DASH_URL%/}"
+                if [ "$MODE" = "local" ]; then
+                    API_BASE="http://127.0.0.1:${WEB_PORT}"
+                fi
+
+                AUTH_ARG=""
+                if [ -n "$USER" ]; then
+                    CRED_FILE=$(mktemp /tmp/adg_cred.XXXXXX)
+                    chmod 600 "$CRED_FILE"
+                    printf 'user = "%s:%s"\n' "$USER" "$PASS" > "$CRED_FILE"
+                    status_json=$(curl -sk -m 3 -K "$CRED_FILE" "${API_BASE}/control/status" 2>/dev/null)
+                    stats_json=$(curl -sk -m 3 -K "$CRED_FILE" "${API_BASE}/control/stats" 2>/dev/null)
+                    rm -f "$CRED_FILE"
+                else
+                    status_json=$(curl -sk -m 3 "${API_BASE}/control/status" 2>/dev/null)
+                    stats_json=$(curl -sk -m 3 "${API_BASE}/control/stats" 2>/dev/null)
+                fi
+
+                if [ -z "$status_json" ] || [ -z "$stats_json" ]; then
+                    if [ -f "$CACHE_FILE" ]; then
+                        cat "$CACHE_FILE"
+                    else
+                        /usr/bin/ucode -e '
+                            print(sprintf("%J\n", {
+                                configured: true,
+                                enabled: true,
+                                mode: ARGV[0],
+                                dashboard_url: ARGV[1],
+                                lan_ip: ARGV[2],
+                                error: "unreachable",
+                                protection_enabled: false
+                            }));
+                        ' "$MODE" "$DASH_URL" "$LAN_IP"
+                    fi
+                    exit 0
+                fi
+
+                /usr/bin/ucode -e '
+                    let fs = require("fs");
+                    let status = json(ARGV[0]);
+                    let stats = json(ARGV[1]);
+                    if (!status || !stats) {
+                        print(sprintf("%J\n", {
+                            configured: true,
+                            enabled: true,
+                            mode: ARGV[2],
+                            dashboard_url: ARGV[3],
+                            lan_ip: ARGV[4],
+                            error: "parse_error",
+                            protection_enabled: false
+                        }));
+                        exit(0);
+                    }
+                    stats.configured = true;
+                    stats.enabled = true;
+                    stats.mode = ARGV[2];
+                    stats.dashboard_url = ARGV[3];
+                    stats.lan_ip = ARGV[4];
+                    stats.protection_enabled = (status.protection_enabled == true);
+                    stats.running = (status.running == true);
+                    stats.version = status.version;
+                    let out = sprintf("%J\n", stats);
+                    fs.writefile("/tmp/adguard_overview_cache.json", out);
+                    print(out);
+                ' "$status_json" "$stats_json" "$MODE" "$DASH_URL" "$LAN_IP"
+                ;;
+        esac
+        ;;
+esac

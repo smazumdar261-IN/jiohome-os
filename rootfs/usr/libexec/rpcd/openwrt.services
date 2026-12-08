@@ -1,0 +1,9 @@
+#!/bin/sh
+case "$1" in
+    list)
+        echo '{ "sys_overview": {}, "init_list": {}, "init_action": { "name": "str", "action": "str" }, "proc_list": {}, "proc_signal": { "pid": 0, "sig": "str" }, "led_list": {}, "led_apply": {}, "watchcat_apply": {}, "wifi_apply": {}, "wifi_scan": { "device": "str" }, "wifi_optimize": {}, "wol_wake": { "mac": "str", "iface": "str" }, "term_exec": { "cmd": "str" } }'
+        ;;
+    call)
+        exec /usr/bin/lua /usr/libexec/openwrt-services-backend.lua "$2"
+        ;;
+esac
