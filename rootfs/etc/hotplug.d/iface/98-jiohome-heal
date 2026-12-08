@@ -1,0 +1,15 @@
+#!/bin/sh
+# Auto-install pending Jio Home OS packages the moment WAN comes online
+[ "$ACTION" = "ifup" ] || exit 0
+case "$INTERFACE" in
+    wan|wan6|wwan*) ;;
+    *) exit 0 ;;
+esac
+
+[ -f /etc/jiohome_pending_deps ] || exit 0
+[ -x /usr/sbin/jiohome-heal ] || exit 0
+
+(
+    sleep 3
+    /usr/sbin/jiohome-heal >/dev/null 2>&1
+) &

@@ -43,8 +43,11 @@ rm -rf /www/jioidu \
        /etc/adguard_lan_clients.json \
        /etc/clientmonitor_settings.json \
        /etc/hotplug.d/dhcp/10-clientmonitor-quarantine \
+       /etc/hotplug.d/iface/98-jiohome-heal \
        /etc/hotplug.d/iface/99-wg-dns-failover \
        /etc/hotplug.d/iface/99-jiohome-wan \
+       /etc/jiohome_pending_deps \
+       /usr/sbin/jiohome-heal \
        /etc/init.d/wg-watchdog \
        /etc/nftables.d/20-clientmonitor-block.nft \
        /etc/nftables.d/25-adguard-lan.nft \

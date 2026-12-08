@@ -1,48 +1,48 @@
 # Jio Home OS — Modern Router Frontend for OpenWrt
 
-A clean, responsive, light & dark-mode web frontend and router optimization suite for **OpenWrt (`23.05` / `24.10` / `25.12+`)**. It replaces the default LuCI landing page (`/`) with **Jio Home OS** while keeping stock LuCI untouched at `/cgi-bin/luci/` (Recovery Mode).
+A clean, responsive, light & dark-mode web frontend and router optimization suite for **OpenWrt (`23.05` / `24.10` / `25.12+`)**. It replaces the default LuCI landing page (`/`) on **any LAN IP** with **Jio Home OS** while keeping stock LuCI untouched at `/cgi-bin/luci/` (Safe Mode).
 
 > **Zero personal data & zero broken DNS:** Everything ships unconfigured with safe defaults. Your WAN, LAN IP, ISP DNS, and Wi-Fi SSID/passwords are untouched. Optional power features (**AdGuard Home**, **SQM QoS**, **WireGuard**) include quick in-UI configuration popups.
 
 ---
 
-## One-Line SSH Install (On Your OpenWrt Router)
+## Option 1: Install from Your Computer (Recommended for Fresh Offline Routers)
 
-1. Flash and boot OpenWrt for your router model with internet connectivity.
-2. SSH into your router:
-   ```sh
-   ssh root@192.168.1.1
-   ```
-3. Run the installer:
-   ```sh
-   wget -qO- https://raw.githubusercontent.com/smazumdar261-IN/jiohome-os/main/install.sh | sh
-   ```
-   *(Or with `curl`:)*
-   ```sh
-   curl -fsSL https://raw.githubusercontent.com/smazumdar261-IN/jiohome-os/main/install.sh | sh
-   ```
-4. Open **`http://192.168.1.1/`** in your browser and sign in with your router `root` password.
-   - Stock LuCI remains available anytime at **`http://192.168.1.1/cgi-bin/luci/`**.
+Use this when your computer has **Wi-Fi internet** and is plugged into your fresh OpenWrt router via **Ethernet** (even before the router has WAN internet!).
+
+- Automatically pauses Ethernet during download if both Wi-Fi & Ethernet share `192.168.1.x`
+- Pauses Wi-Fi while pushing over Ethernet SSH, then **always restores Wi-Fi & Ethernet**
+- Press **Enter** for default router IP (`192.168.1.1`), SSH username (`root`), and empty password
+- Replaces `/` with **Jio Home OS** immediately; **Auto-Heal** installs remaining packages (`lua`, `wireguard-tools`, `sqm-scripts`, `nlbwmon`, `watchcat`, `ttyd`) automatically the instant WAN comes online
+
+### Linux / macOS
+```sh
+curl -fsSL https://raw.githubusercontent.com/smazumdar261-IN/jiohome-os/main/pc-install.sh | sh
+```
+
+### Windows (Open PowerShell as Administrator)
+```powershell
+irm https://raw.githubusercontent.com/smazumdar261-IN/jiohome-os/main/pc-install.ps1 | iex
+```
 
 ---
 
-## What Gets Configured Automatically vs. Via Popup
+## Option 2: Direct Router SSH Install (If Router Already Has Internet)
 
-### Automatic Safe Defaults (Zero Config Needed)
-- **Jio Home OS UI** at `/` + Light/Dark theme + mobile/desktop responsive layout
-- **Client Monitor:** Real-time devices, live traffic, per-device blocking (`nftables` + `hostapd`), and optional new-device quarantine
-- **Wi-Fi Channel Optimizer** + 6-hour background channel audit
-- **Sysctl network & VM buffers**, **dnsmasq tuning**, **nlbwmon** traffic history, **Watchcat**, and **Web Terminal (`ttyd`)** (when flash space >= 12 MB)
-- **WireGuard, SQM CAKE, and AdGuard backends** pre-installed and ready
+```sh
+ssh root@192.168.1.1
+wget -qO- https://raw.githubusercontent.com/smazumdar261-IN/jiohome-os/main/install.sh | sh
+```
 
-### Easy In-UI Popups (When You Want Extra Leverage)
-- **AdGuard Home (Local Router OR Remote VPS):**
-  - Click **Configure AdGuard** right on **Overview** or **AdGuard LAN**.
-  - Choose **Local on This Router** (shows your router's own local IP link, e.g. `http://192.168.1.1:3000`) or **Remote / VPS** (over WireGuard or direct IP, using your own configured URL).
-  - Toggle **per-device AdGuard DNS** in **AdGuard LAN** (`@adguard_lan_ips`) while unselected devices use your ISP DNS directly.
-  - **Loop-free ~1s ISP DNS Failover:** If AdGuard or your WireGuard tunnel ever goes down, DNS automatically falls back to your router's live ISP/WAN DNS within ~1 second with zero DNS loops.
-- **SQM CAKE QoS (Anti-Bufferbloat):** Click **Configure SQM** on Overview and enter your ISP download/upload Mbps.
-- **WireGuard VPN:** Click **Setup WireGuard** on Overview (or open **VPN**) to import your own `.conf` or create peers.
+Open **`http://192.168.1.1/`** (or your router's LAN IP) in your browser.
+Stock LuCI remains available anytime in Safe Mode at **`http://192.168.1.1/cgi-bin/luci/`**.
+
+---
+
+## Key Features
+- **Auto-Heal (`jiohome-heal`):** Resolves `apk` / `opkg` package differences across OpenWrt versions (`23.05` / `24.10` / `25.12+`), auto-installs deferred packages when WAN connects, repairs `/` landing & `uhttpd` hooks if wiped by upgrades, and includes the `ttyd` SNAPSHOT fix.
+- **AdGuard Home (Local Router OR Remote VPS):** Configure via an easy popup on **Overview** or **AdGuard LAN**, view live analytics with your own local IP or configured VPS URL, toggle per-device filtering, and fail over to live ISP DNS within ~1 second if AdGuard or WireGuard drops (zero DNS loops).
+- **Client Monitor, Wi-Fi Channel Optimizer, SQM CAKE QoS, WireGuard VPN & More:** Auto-attaches `vpn` firewall zone for WireGuard tunnels, enforces LAN `Intercept-DNS` + `Reject-DoT-Port853`, and tunes network/VM sysctl buffers safely.
 
 ---
 

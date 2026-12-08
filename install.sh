@@ -1,12 +1,11 @@
 #!/bin/sh
-# Jio Home OS — OpenWrt Frontend & Router Leverage Installer
+# Jio Home OS — OpenWrt Frontend & Router Leverage Installer (Offline-Safe)
 # Portable across OpenWrt 23.05 / 24.10 / 25.12+ (apk & opkg).
 # - Replaces the default LuCI landing page with Jio Home OS while keeping
-#   stock LuCI at /cgi-bin/luci/ (Recovery Mode).
-# - Applies safe zero-config optimizations (sysctl, dnsmasq tuning, Client
-#   Monitor, Wi-Fi Channel Optimizer, nlbwmon, watchcat, WireGuard/SQM support).
-# - Never overwrites your WAN, LAN IP, ISP DNS, Wi-Fi SSID/password, and
-#   never preconfigures any personal keys, VPN peers, or AdGuard servers.
+#   stock LuCI at /cgi-bin/luci/ (Recovery / Safe Mode only).
+# - Works even when pushed over Ethernet while the router has NO WAN yet:
+#   the full UI + WAN setup work immediately, and jiohome-heal auto-installs
+#   remaining packages the instant WAN comes online.
 set -eu
 
 REPO_SLUG="${JIOHOME_REPO:-smazumdar261-IN/jiohome-os}"
@@ -22,37 +21,10 @@ if [ "$(id -u)" -ne 0 ]; then
     exit 1
 fi
 
-if command -v apk >/dev/null 2>&1; then
-    PKG_MGR="apk"
-elif command -v opkg >/dev/null 2>&1; then
-    PKG_MGR="opkg"
-else
+if ! command -v apk >/dev/null 2>&1 && ! command -v opkg >/dev/null 2>&1; then
     err "Neither apk nor opkg found. This installer must run on OpenWrt."
     exit 1
 fi
-
-pkg_installed() {
-    if [ "$PKG_MGR" = "apk" ]; then
-        apk info -e "$1" >/dev/null 2>&1
-    else
-        opkg status "$1" 2>/dev/null | grep -q "Status:.*installed"
-    fi
-}
-
-pkg_install() {
-    for pkg in "$@"; do
-        [ -n "$pkg" ] || continue
-        if pkg_installed "$pkg"; then
-            continue
-        fi
-        log "Installing package: $pkg"
-        if [ "$PKG_MGR" = "apk" ]; then
-            apk add "$pkg" >/dev/null 2>&1 || warn "Optional/unavailable package skipped: $pkg"
-        else
-            opkg install "$pkg" >/dev/null 2>&1 || warn "Optional/unavailable package skipped: $pkg"
-        fi
-    done
-}
 
 append_line_once() {
     line="$1"
@@ -68,47 +40,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
-OVERLAY_FREE_KB=$(df -k /overlay 2>/dev/null | awk 'NR==2 {print $4}')
-[ -n "$OVERLAY_FREE_KB" ] || OVERLAY_FREE_KB=$(df -k / 2>/dev/null | awk 'NR==2 {print $4}')
-[ -n "$OVERLAY_FREE_KB" ] || OVERLAY_FREE_KB=0
-
-log "Updating package index ($PKG_MGR) | Free overlay: ${OVERLAY_FREE_KB} KiB"
-if [ "$PKG_MGR" = "apk" ]; then
-    apk update >/dev/null 2>&1 || warn "apk update failed; continuing with installed packages if possible"
-else
-    opkg update >/dev/null 2>&1 || warn "opkg update failed; continuing with installed packages if possible"
-fi
-
-# Core runtime dependencies
-pkg_install uhttpd uhttpd-mod-ubus rpcd rpcd-mod-file rpcd-mod-luci \
-            lua libuci-lua libubus-lua libubox-lua iwinfo ca-bundle \
-            curl coreutils-timeout flock
-
-if ! lua -e 'require "luci.jsonc"' >/dev/null 2>&1; then
-    pkg_install luci-lib-jsonc luci-base
-fi
-
-# Router feature packages (installed cleanly with zero personal credentials/tunnels)
-pkg_install wireguard-tools luci-proto-wireguard sqm-scripts luci-app-sqm \
-            luci-app-nlbwmon luci-app-watchcat usteer
-
-if [ "$OVERLAY_FREE_KB" -ge 12000 ] 2>/dev/null; then
-    pkg_install luci-app-ttyd luci-app-wifischedule luci-app-wol luci-app-ddns luci-app-irqbalance
-else
-    warn "Low flash space (<12 MB); skipping extra optional packages (ttyd/ddns/irqbalance)."
-fi
-
-# Locate local rootfs or fetch from GitHub
+# Locate local rootfs (from pc-install / git clone) or fetch from GitHub
 ROOTFS_SRC=""
 if [ -f "$SCRIPT_DIR/rootfs/www/jioidu/index.html" ]; then
     ROOTFS_SRC="$SCRIPT_DIR/rootfs"
 else
-    case "$REPO_SLUG" in
-        "")
-            err "Set REPO_SLUG in install.sh or pass JIOHOME_REPO=<user>/jiohome-os."
-            exit 1
-            ;;
-    esac
     TMP_DIR="$(mktemp -d /tmp/jiohome-install.XXXXXX)"
     TARBALL="$TMP_DIR/jiohome.tar.gz"
     log "Downloading Jio Home OS from https://github.com/${REPO_SLUG} (${REPO_BRANCH})..."
@@ -119,7 +55,7 @@ else
     elif command -v uclient-fetch >/dev/null 2>&1; then
         uclient-fetch -qO "$TARBALL" "$ARCHIVE_URL" || uclient-fetch --no-check-certificate -qO "$TARBALL" "$ARCHIVE_URL"
     else
-        err "No curl/wget/uclient-fetch available to download archive."
+        err "No curl/wget/uclient-fetch available. Use pc-install.sh / pc-install.ps1 from your computer."
         exit 1
     fi
 
@@ -138,13 +74,13 @@ if [ -f /www/index.html ] && [ ! -f /www/index.html.luci.bak ]; then
     fi
 fi
 
-# Preserve user's existing AdGuard/ClientMonitor state on upgrade
+# Preserve user's existing AdGuard config across upgrades
 SAVED_ADG=""
 if [ -f /etc/jiohome_adguard.json ]; then
     SAVED_ADG="$(cat /etc/jiohome_adguard.json)"
 fi
 
-log "Installing Jio Home OS frontend & backends..."
+log "Installing Jio Home OS frontend & router backends..."
 cp -rf "$ROOTFS_SRC/." /
 
 if [ -n "$SAVED_ADG" ]; then
@@ -152,10 +88,11 @@ if [ -n "$SAVED_ADG" ]; then
 fi
 
 cat <<'EOF' > /www/index.html
-<!DOCTYPE html><meta charset="utf-8"><meta http-equiv="refresh" content="0; URL=/jioidu/"><title>Jio Home OS</title><a href="/jioidu/">Open Jio Home OS</a>
+<!DOCTYPE html><meta charset="utf-8"><meta http-equiv="refresh" content="0; URL=/jioidu/"><script>location.replace('/jioidu/')</script><title>Jio Home OS</title><a href="/jioidu/">Open Jio Home OS</a>
 EOF
 
 chmod 755 /etc/hotplug.d/dhcp/10-clientmonitor-quarantine \
+          /etc/hotplug.d/iface/98-jiohome-heal \
           /etc/hotplug.d/iface/99-wg-dns-failover \
           /etc/hotplug.d/iface/99-jiohome-wan \
           /etc/init.d/wg-watchdog \
@@ -167,7 +104,8 @@ chmod 755 /etc/hotplug.d/dhcp/10-clientmonitor-quarantine \
           /usr/libexec/rpcd/adguard-overview \
           /usr/libexec/rpcd/openwrt.services \
           /usr/sbin/wifi-channel-optimizer \
-          /usr/sbin/wg-watchdog.sh
+          /usr/sbin/wg-watchdog.sh \
+          /usr/sbin/jiohome-heal
 
 chmod 600 /etc/jiohome_adguard.json
 chmod 644 /etc/clientmonitor_settings.json \
@@ -209,60 +147,7 @@ if [ -f /etc/dnsmasq.jio.conf ]; then
     done < /etc/dnsmasq.jio.conf
 fi
 
-if [ -f /etc/config/nlbwmon ]; then
-    mkdir -p /etc/nlbwmon_data
-    uci -q set nlbwmon.@nlbwmon[0].database_directory='/etc/nlbwmon_data'
-    uci -q set nlbwmon.@nlbwmon[0].commit_interval='2h'
-    uci -q set nlbwmon.@nlbwmon[0].refresh_interval='2s'
-    uci -q set nlbwmon.@nlbwmon[0].database_generations='12'
-    uci -q set nlbwmon.@nlbwmon[0].database_limit='10000'
-    uci -q commit nlbwmon
-    /etc/init.d/nlbwmon enable >/dev/null 2>&1 || true
-    /etc/init.d/nlbwmon restart >/dev/null 2>&1 || true
-fi
-
-if [ -f /etc/config/watchcat ] && [ -z "$(uci -q get watchcat.@watchcat[0].pinghosts || true)" ]; then
-    uci -q set watchcat.@watchcat[0].period='6h'
-    uci -q set watchcat.@watchcat[0].mode='ping_reboot'
-    uci -q set watchcat.@watchcat[0].pinghosts='8.8.8.8'
-    uci -q set watchcat.@watchcat[0].forcedelay='30'
-    uci -q commit watchcat
-    /etc/init.d/watchcat enable >/dev/null 2>&1 || true
-    /etc/init.d/watchcat restart >/dev/null 2>&1 || true
-fi
-
-if [ -x /etc/init.d/ttyd ] && [ -x /usr/bin/ttyd ]; then
-    # Test if ttyd stays alive (handles OpenWrt SNAPSHOT libwebsockets 5.1 exit bug)
-    if /usr/bin/ttyd -p 17681 -i br-lan /bin/login >/dev/null 2>&1 & then
-        TTYD_TEST_PID=$!
-        sleep 1
-        if ! kill -0 "$TTYD_TEST_PID" 2>/dev/null; then
-            ARCH_BIN=""
-            case "$(uname -m)" in
-                aarch64*) ARCH_BIN="ttyd.aarch64" ;;
-                mipsel*)  ARCH_BIN="ttyd.mipsel" ;;
-                mips*)    ARCH_BIN="ttyd.mips" ;;
-            esac
-            if [ -n "$ARCH_BIN" ]; then
-                warn "Installed ttyd exited immediately; fetching static $ARCH_BIN 1.7.7..."
-                curl -fL --connect-timeout 10 -o /tmp/ttyd.static "https://github.com/tsl0922/ttyd/releases/download/1.7.7/${ARCH_BIN}" && \
-                    chmod +x /tmp/ttyd.static && mv /tmp/ttyd.static /usr/bin/ttyd || rm -f /tmp/ttyd.static
-            fi
-        else
-            kill "$TTYD_TEST_PID" 2>/dev/null || true
-        fi
-    fi
-    uci -q set ttyd.@ttyd[0]=ttyd || true
-    uci -q set ttyd.@ttyd[0].enable='1'
-    uci -q set ttyd.@ttyd[0].interface='@lan'
-    uci -q set ttyd.@ttyd[0].port='7681'
-    uci -q set ttyd.@ttyd[0].command='/bin/login'
-    uci -q commit ttyd
-    /etc/init.d/ttyd enable >/dev/null 2>&1 || true
-    /etc/init.d/ttyd restart >/dev/null 2>&1 || true
-fi
-
-# Firewall: Intercept-DNS (port 53) & Reject-DoT (port 853) so devices cannot bypass DNS filtering
+# Firewall: Intercept-DNS (port 53) & Reject-DoT (port 853)
 ADG_ALREADY_ON="0"
 if [ -r /etc/jiohome_adguard.json ] && [ "$(jsonfilter -i /etc/jiohome_adguard.json -e '@.enabled' 2>/dev/null || echo false)" = "true" ]; then
     ADG_ALREADY_ON="1"
@@ -290,19 +175,20 @@ mkdir -p /etc/crontabs
 append_line_once "15 */6 * * * /usr/sbin/wifi-channel-optimizer auto > /dev/null 2>&1" /etc/crontabs/root
 [ -x /etc/init.d/zram ] && append_line_once "0 */6 * * * /etc/init.d/zram compact >/dev/null 2>&1" /etc/crontabs/root
 
-# Re-apply Client Monitor hardware Wi-Fi bans & AdGuard sync on boot
+# Re-apply Client Monitor bans, AdGuard sync, and pending auto-heal on boot
 [ -f /etc/rc.local ] || { printf '#!/bin/sh\nexit 0\n' > /etc/rc.local; chmod 755 /etc/rc.local; }
 if ! grep -q "clientmonitor_blocked.json" /etc/rc.local 2>/dev/null; then
     cp -f /etc/rc.local /etc/rc.local.bak
     awk '
     /^exit 0$/ && !done {
-        print "# Re-apply Client Monitor Wi-Fi bans & AdGuard LAN sync on boot"
+        print "# Re-apply Client Monitor Wi-Fi bans, AdGuard sync & pending Auto-Heal on boot"
         print "(sleep 10 && for mac in $(grep -oE \"([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}\" /etc/clientmonitor_blocked.json 2>/dev/null); do"
         print "    for ap in $(ubus list \"hostapd.*\"); do"
         print "        ubus call $ap del_client \"{\\\"addr\\\":\\\"$mac\\\",\\\"reason\\\":5,\\\"deauth\\\":true,\\\"ban_time\\\":86400000}\" >/dev/null 2>&1"
         print "    done"
         print "done"
-        print "[ -x /usr/libexec/adguard-lan-backend.lua ] && /usr/bin/lua /usr/libexec/adguard-lan-backend.lua sync >/dev/null 2>&1) &"
+        print "[ -x /usr/libexec/adguard-lan-backend.lua ] && command -v lua >/dev/null 2>&1 && /usr/bin/lua /usr/libexec/adguard-lan-backend.lua sync >/dev/null 2>&1"
+        print "[ -f /etc/jiohome_pending_deps ] && [ -x /usr/sbin/jiohome-heal ] && /usr/sbin/jiohome-heal >/dev/null 2>&1) &"
         print ""
         done=1
     }
@@ -312,7 +198,7 @@ if ! grep -q "clientmonitor_blocked.json" /etc/rc.local 2>/dev/null; then
     rm -f /etc/rc.local.bak
 fi
 
-# Configure uhttpd (/ubus + Jio Home OS landing page at /)
+# Configure uhttpd (/ubus + Jio Home OS landing page at / on ANY LAN IP)
 uci -q set uhttpd.main.ubus_prefix='/ubus'
 uci -q delete uhttpd.main.index_page || true
 uci -q add_list uhttpd.main.index_page='jiohome-entry.html'
@@ -358,6 +244,7 @@ for p in \
     /etc/clientmonitor_blocked.json \
     /etc/clientmonitor_approved.json \
     /etc/hotplug.d/dhcp/10-clientmonitor-quarantine \
+    /etc/hotplug.d/iface/98-jiohome-heal \
     /etc/hotplug.d/iface/99-wg-dns-failover \
     /etc/hotplug.d/iface/99-jiohome-wan \
     /etc/init.d/wg-watchdog \
@@ -368,6 +255,7 @@ for p in \
     /etc/nlbwmon_data \
     /etc/crontabs/root \
     /etc/rc.local \
+    /usr/bin/ttyd \
     /usr/libexec/clientmonitor-backend.lua \
     /usr/libexec/adguard-lan-backend.lua \
     /usr/libexec/openwrt-services-backend.lua \
@@ -378,6 +266,7 @@ for p in \
     /usr/sbin/wifi-channel-optimizer \
     /usr/sbin/wifi-scan-adjust \
     /usr/sbin/wg-watchdog.sh \
+    /usr/sbin/jiohome-heal \
     /usr/share/rpcd/acl.d/clientmonitor.json \
     /usr/share/rpcd/acl.d/luci-app-adguard-lan.json \
     /usr/share/rpcd/acl.d/adguard-overview.json \
@@ -389,6 +278,16 @@ done
 
 touch /www/jioidu/index.html /www/index.html /www/jiohome-entry.html 2>/dev/null || true
 touch /www/jioidu/plugins/index.json /www/jioidu/plugins/*/*.js 2>/dev/null || true
+
+# Run Auto-Heal now if WAN is online; otherwise mark pending for instant ifup wan auto-install
+touch /etc/jiohome_pending_deps
+log "Checking router internet & packages (Auto-Heal)..."
+ONLINE_DEPS_OK=0
+if /usr/sbin/jiohome-heal; then
+    ONLINE_DEPS_OK=1
+else
+    warn "Router currently has no WAN internet — Jio Home OS UI is active now, and remaining packages will auto-install the moment WAN connects!"
+fi
 
 log "Reloading services..."
 /etc/init.d/cron enable >/dev/null 2>&1 || true
@@ -403,8 +302,9 @@ LAN_IP="$(uci -q get network.lan.ipaddr | cut -d/ -f1 || true)"
 
 printf '\n'
 log "Installation complete!"
-log "  Jio Home OS  : http://%s/" "$LAN_IP"
-log "  Recovery LuCI: http://%s/cgi-bin/luci/" "$LAN_IP"
-log "  Optional tools (AdGuard Home, SQM QoS, WireGuard) can be configured"
-log "  directly from the setup popups on the Overview page."
+log "  Jio Home OS    : http://%s/" "$LAN_IP"
+log "  Safe Mode LuCI : http://%s/cgi-bin/luci/" "$LAN_IP"
+if [ "$ONLINE_DEPS_OK" -eq 0 ]; then
+    log "  Auto-Heal      : Armed (remaining packages install automatically once WAN connects)"
+fi
 printf '\n'
